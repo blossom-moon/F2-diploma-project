@@ -330,6 +330,7 @@ paths:
       tags: [Certificates]
       operationId: verifyCertificate
       summary: Перевірка підпису та статусу підтвердження покупки (організатор-партнер)
+      description: Ліміт 60 запитів на хвилину на ключ партнера. Відповідь не містить персональних даних покупця.
       security:
         - partnerApiKey: []
       requestBody:

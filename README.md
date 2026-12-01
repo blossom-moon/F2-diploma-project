@@ -9,7 +9,7 @@
 
 ## Структура репозиторію
 
-```
+```text
 F2-diploma-project/
 ├── docs/            # Документація за принципом Docs-as-Code
 │   ├── proposal.md     # Thesis Proposal (UA / EN)

@@ -1,0 +1,860 @@
+openapi: 3.0.3
+info:
+  title: Ticket Resale Platform API
+  version: 1.0.0
+  description: >-
+    REST API контейнера Backend API (Spring Boot 3) захищеної платформи перепродажу квитків.
+    Споживачі: Web SPA (через Reverse Proxy) та система контролю входу організаторів-партнерів.
+    Вимоги: docs/srs.md. Формат помилок: Problem Details (RFC 9457).
+servers:
+  - url: https://tickets.example.com/api/v1
+    description: Reverse Proxy (Nginx), TLS 1.2+
+security:
+  - bearerAuth: []
+tags:
+  - name: Catalog
+  - name: Listings
+  - name: Orders
+  - name: Disputes
+  - name: Certificates
+  - name: Admin
+  - name: Account
+paths:
+  /events:
+    get:
+      tags: [Catalog]
+      operationId: listEvents
+      summary: Перелік запланованих подій
+      security: []
+      parameters:
+        - name: city
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Сторінка подій
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /events/{eventId}/listings:
+    get:
+      tags: [Catalog]
+      operationId: listEventListings
+      summary: Активні оголошення події
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [price_asc, price_desc, created_desc]
+            default: price_asc
+      responses:
+        '200':
+          description: Сторінка активних оголошень
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListingPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /listings:
+    post:
+      tags: [Listings]
+      operationId: createListing
+      summary: Розміщення квитка на перепродаж (роль SELLER, TOTP)
+      description: >-
+        Сервер обчислює SHA-256 хеш штрихкоду, відхиляє дублікат (409),
+        перевіряє ціну відносно номіналу (422), шифрує файл квитка AES-256-GCM.
+        Максимальний розмір файлу — 2 MB.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CreateListingForm'
+            encoding:
+              ticketFile:
+                contentType: application/pdf
+      responses:
+        '201':
+          description: Оголошення створено
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Listing'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /listings/{listingId}:
+    delete:
+      tags: [Listings]
+      operationId: deactivateListing
+      summary: Деактивація оголошення (власник-SELLER або ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/ListingId'
+      responses:
+        '204':
+          description: Оголошення деактивовано
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /reservations:
+    post:
+      tags: [Orders]
+      operationId: createReservation
+      summary: Резервування оголошення (роль BUYER)
+      description: >-
+        Створює замовлення у стані CREATED з TTL 10 хв. Повторний запит з тим самим
+        Idempotency-Key повертає раніше створене замовлення.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReservationRequest'
+      responses:
+        '201':
+          description: Замовлення створено (резерв)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /orders/{orderId}:
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Замовлення поточного покупця
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Замовлення
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /orders/{orderId}/payment:
+    post:
+      tags: [Orders]
+      operationId: payOrder
+      summary: Оплата замовлення
+      description: >-
+        Кошти зараховуються на рахунок платформи (CHARGED); замовлення переходить у PAID;
+        виплата продавцю — після payoutDueAt за відсутності звернення.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+      responses:
+        '200':
+          description: Оплату прийнято
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /orders/{orderId}/cancellation:
+    post:
+      tags: [Orders]
+      operationId: cancelOrder
+      summary: Скасування резерву (лише стан CREATED)
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Замовлення скасовано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /orders/{orderId}/ticket-file:
+    get:
+      tags: [Orders]
+      operationId: downloadTicketFile
+      summary: Завантаження файлу квитка (стани PAID, COMPLETED)
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Розшифрований файл квитка
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /orders/{orderId}/certificate:
+    get:
+      tags: [Certificates]
+      operationId: getPurchaseCertificate
+      summary: Підтвердження покупки з QR-кодом, підписаним ECDSA
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Підтвердження покупки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseCertificate'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /orders/{orderId}/disputes:
+    post:
+      tags: [Disputes]
+      operationId: createDispute
+      summary: Звернення щодо проблемного квитка (до payoutDueAt)
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDisputeRequest'
+      responses:
+        '201':
+          description: Звернення прийнято, виплату продавцю призупинено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dispute'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+  /certificates/verifications:
+    post:
+      tags: [Certificates]
+      operationId: verifyCertificate
+      summary: Перевірка підпису та статусу підтвердження покупки (організатор-партнер)
+      description: Ліміт 60 запитів на хвилину на ключ партнера. Відповідь не містить персональних даних покупця.
+      security:
+        - partnerApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerificationRequest'
+      responses:
+        '200':
+          description: Результат перевірки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /admin/disputes/{disputeId}:
+    patch:
+      tags: [Admin]
+      operationId: resolveDispute
+      summary: Фіксація результату розгляду звернення (ADMIN)
+      parameters:
+        - name: disputeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveDisputeRequest'
+      responses:
+        '200':
+          description: Результат зафіксовано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dispute'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /admin/users/{userId}/unblock:
+    post:
+      tags: [Admin]
+      operationId: unblockUser
+      summary: Розблокування облікового запису (ADMIN)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Обліковий запис розблоковано
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /me:
+    delete:
+      tags: [Account]
+      operationId: anonymizeAccount
+      summary: Знеособлення персональних даних поточного користувача (GDPR)
+      responses:
+        '202':
+          description: Запит прийнято до виконання
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token Keycloak (OIDC, RS256, строк дії 5 хв); ролі BUYER, SELLER, ADMIN у claim realm_access.roles.
+    partnerApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Ключ організатора-партнера для перевірки підтверджень покупки.
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    Size:
+      name: size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+    EventId:
+      name: eventId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ListingId:
+      name: listingId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+  headers:
+    RetryAfter:
+      description: Кількість секунд до наступної дозволеної спроби
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: Помилка валідації вхідних даних
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: Відсутній або недійсний токен
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Недостатньо прав (роль, TOTP або блокування облікового запису)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Ресурс не знайдено або належить іншому користувачу
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: Конфлікт стану (оголошення зарезервоване, дублікат штрихкоду, недопустимий перехід стану)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: Розмір файлу перевищує 2 MB
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnprocessableEntity:
+      description: Порушення бізнес-правила (квота, обмеження ціни, подія розпочалась)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PaymentRequired:
+      description: Платіжний провайдер відхилив оплату
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: Перевищено ліміт запитів (Token Bucket)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: Залежний сервіс тимчасово недоступний
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          description: Десяткове значення, відповідає NUMERIC(10,2)
+          pattern: '^\d{1,8}\.\d{2}$'
+          example: '1250.00'
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: UAH
+    Venue:
+      type: object
+      required: [id, name, city]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+        city:
+          type: string
+          maxLength: 100
+    Event:
+      type: object
+      required: [id, title, venue, startsAt, endsAt, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 200
+        venue:
+          $ref: '#/components/schemas/Venue'
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [SCHEDULED, CANCELLED, FINISHED]
+    Seat:
+      type: object
+      required: [section, row, seat]
+      properties:
+        section:
+          type: string
+          maxLength: 20
+        row:
+          type: string
+          maxLength: 10
+        seat:
+          type: string
+          maxLength: 10
+    Listing:
+      type: object
+      required: [id, eventId, seat, price, faceValue, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        eventId:
+          type: string
+          format: uuid
+        seat:
+          $ref: '#/components/schemas/Seat'
+        price:
+          $ref: '#/components/schemas/Money'
+        faceValue:
+          $ref: '#/components/schemas/Money'
+        status:
+          type: string
+          enum: [ACTIVE, RESERVED, SOLD, DEACTIVATED]
+        createdAt:
+          type: string
+          format: date-time
+    CreateListingForm:
+      type: object
+      required: [eventId, section, row, seat, faceValue, price, currency, barcode, ticketFile]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        section:
+          type: string
+          minLength: 1
+          maxLength: 20
+        row:
+          type: string
+          minLength: 1
+          maxLength: 10
+        seat:
+          type: string
+          minLength: 1
+          maxLength: 10
+        faceValue:
+          type: string
+          pattern: '^\d{1,8}\.\d{2}$'
+        price:
+          type: string
+          pattern: '^\d{1,8}\.\d{2}$'
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        barcode:
+          type: string
+          description: Значення штрихкоду; зберігається лише як SHA-256 хеш
+          minLength: 6
+          maxLength: 128
+          pattern: '^[A-Za-z0-9]+$'
+        ticketFile:
+          type: string
+          format: binary
+          description: PDF-файл квитка, не більше 2 MB
+    CreateReservationRequest:
+      type: object
+      required: [listingId]
+      additionalProperties: false
+      properties:
+        listingId:
+          type: string
+          format: uuid
+    PaymentRequest:
+      type: object
+      required: [paymentMethodToken]
+      additionalProperties: false
+      properties:
+        paymentMethodToken:
+          type: string
+          description: Токен платіжного методу, виданий платіжним провайдером; дані картки не передаються
+          minLength: 8
+          maxLength: 128
+    Order:
+      type: object
+      required: [id, listingId, eventId, status, amount, reservedUntil, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        listingId:
+          type: string
+          format: uuid
+        eventId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [CREATED, PAID, DISPUTED, COMPLETED, CANCELLED, REFUNDED]
+        amount:
+          $ref: '#/components/schemas/Money'
+        reservedUntil:
+          type: string
+          format: date-time
+        payoutDueAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+    PurchaseCertificate:
+      type: object
+      required: [id, orderId, ticketId, issuedAt, qrPayload, signature]
+      properties:
+        id:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        ticketId:
+          type: string
+          format: uuid
+        issuedAt:
+          type: string
+          format: date-time
+        qrPayload:
+          type: string
+          description: Base64url-представлення {certificateId, ticketId, eventId, issuedAt}
+        signature:
+          type: string
+          description: Підпис ECDSA P-256 / SHA-256 у Base64url
+    CreateDisputeRequest:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          enum: [NOT_ADMITTED, INVALID_TICKET, OTHER]
+        description:
+          type: string
+          maxLength: 2000
+    ResolveDisputeRequest:
+      type: object
+      required: [resolution]
+      additionalProperties: false
+      properties:
+        resolution:
+          type: string
+          enum: [RESOLVED_REFUND, RESOLVED_REJECTED]
+    Dispute:
+      type: object
+      required: [id, orderId, reason, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum: [NOT_ADMITTED, INVALID_TICKET, OTHER]
+        status:
+          type: string
+          enum: [OPEN, RESOLVED_REFUND, RESOLVED_REJECTED]
+        createdAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: string
+          format: date-time
+          nullable: true
+    VerificationRequest:
+      type: object
+      required: [qrPayload, signature]
+      additionalProperties: false
+      properties:
+        qrPayload:
+          type: string
+          maxLength: 1024
+        signature:
+          type: string
+          maxLength: 256
+    VerificationResult:
+      type: object
+      required: [valid, revoked]
+      properties:
+        valid:
+          type: boolean
+        revoked:
+          type: boolean
+        eventId:
+          type: string
+          format: uuid
+          nullable: true
+        seat:
+          $ref: '#/components/schemas/Seat'
+    PageMeta:
+      type: object
+      required: [page, size, totalElements]
+      properties:
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+          format: int64
+    EventPage:
+      type: object
+      required: [items, meta]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+    ListingPage:
+      type: object
+      required: [items, meta]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Listing'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        correlationId:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
